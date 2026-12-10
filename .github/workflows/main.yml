@@ -1,0 +1,135 @@
+name: Build Aqood Pro Windows 64-bit EXE (Win7-Win11)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-windows-x64:
+    name: Build Aqood Pro Windows 64-bit EXE (Win 7 - Win 11)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP archive (if present) & locate project directory
+        run: |
+          SEARCH_ROOT="."
+          ZIPS=$(find . -maxdepth 3 -type f -name "*.zip" -not -path "./.git/*" -not -path "./node_modules/*" -not -path "./_zip_src/*")
+          if [ -n "$ZIPS" ]; then
+            rm -rf _zip_src
+            mkdir -p _zip_src
+            while IFS= read -r -d '' zfile; do
+              echo "Extracting ZIP: $zfile"
+              ZIP_PATH="$zfile" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ZIP_PATH -DestinationPath "_zip_src" -Force'
+            done < <(find . -maxdepth 3 -type f -name "*.zip" -not -path "./.git/*" -not -path "./node_modules/*" -not -path "./_zip_src/*" -print0)
+            SEARCH_ROOT="_zip_src"
+          fi
+
+          PKG_FILE=$(find "$SEARCH_ROOT" -maxdepth 4 -type f -name "package.json" -not -path "*/node_modules/*" -not -path "*/.git/*" | head -n 1)
+          if [ -z "$PKG_FILE" ]; then
+            echo "ERROR: Could not find package.json."
+            ls -la
+            exit 1
+          fi
+
+          PROJECT_DIR=$(cd "$(dirname "$PKG_FILE")" && pwd)
+          REPO_ROOT=$(pwd)
+          echo "Found project at: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "REPO_ROOT=$REPO_ROOT" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & Electron 22 (Win7-Win11)
+        run: |
+          cd "$PROJECT_DIR"
+          npm install --legacy-peer-deps
+          npm install --no-save --legacy-peer-deps electron@22.3.27 electron-builder@24.13.3
+
+      - name: Build desktop bundle (Frontend + Local Server)
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
+        run: |
+          cd "$PROJECT_DIR"
+          npm run build:desktop
+          if [ ! -f dist/index.html ] || [ ! -f dist-server/server.cjs ] || [ ! -f electron/main.cjs ]; then
+            echo "ERROR: Missing required desktop build artifacts."
+            ls -la
+            exit 1
+          fi
+
+      - name: Include .env for Turso (from .env or GitHub Secrets)
+        env:
+          SECRET_TURSO_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          SECRET_TURSO_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          SECRET_ADMIN_PASS: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          cd "$PROJECT_DIR"
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const candidates = [
+              "aqod", "aqod.txt", ".env", "evn", ".env.txt", "evn.txt",
+              path.join(process.env.REPO_ROOT || ".", "aqod"),
+              path.join(process.env.REPO_ROOT || ".", "aqod.txt"),
+              path.join(process.env.REPO_ROOT || ".", ".env"),
+              path.join(process.env.REPO_ROOT || ".", "evn"),
+              path.join(process.env.REPO_ROOT || ".", ".env.txt"),
+              path.join(process.env.REPO_ROOT || ".", "evn.txt"),
+            ];
+            let written = false;
+            for (const c of candidates) {
+              if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+                const raw = fs.readFileSync(c, "utf8").replace(/^\uFEFF/, "");
+                if (/^[ \t]*(?:export[ \t]+)?TURSO_DATABASE_URL[ \t]*=[ \t]*["'\x27]?\S+/m.test(raw)) {
+                  fs.writeFileSync("dist-server/aqod", raw, "utf8");
+                  fs.writeFileSync("dist-server/.env", raw, "utf8");
+                  console.log("Copied config into dist-server/aqod from:", c);
+                  written = true;
+                  break;
+                }
+              }
+            }
+            if (!written && process.env.SECRET_TURSO_URL && process.env.SECRET_TURSO_TOKEN) {
+              const lines = [
+                "TURSO_DATABASE_URL=" + process.env.SECRET_TURSO_URL,
+                "TURSO_AUTH_TOKEN=" + process.env.SECRET_TURSO_TOKEN,
+              ];
+              if (process.env.SECRET_ADMIN_PASS) {
+                lines.push("ADMIN_PASSWORD=" + process.env.SECRET_ADMIN_PASS);
+              }
+              const body = lines.join("\n") + "\n";
+              fs.writeFileSync("dist-server/aqod", body, "utf8");
+              fs.writeFileSync("dist-server/.env", body, "utf8");
+              console.log("Generated dist-server/aqod from GitHub Secrets.");
+            }
+          '
+
+      - name: Package Windows 64-bit EXE (Setup & Portable)
+        run: |
+          cd "$PROJECT_DIR"
+          if grep -q '"from": *"\.env"' electron-builder.json && [ ! -f .env ]; then
+            touch .env
+          fi
+          npx electron-builder --win --x64 --config electron-builder.json --publish never
+
+      - name: Upload Windows 64-bit EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aqood-Pro-Windows-64bit-EXE
+          path: "**/dist-desktop/*.exe"
+          if-no-files-found: error
