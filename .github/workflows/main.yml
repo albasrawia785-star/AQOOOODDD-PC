@@ -79,45 +79,46 @@ jobs:
           SECRET_ADMIN_PASS: ${{ secrets.ADMIN_PASSWORD }}
         run: |
           cd "$PROJECT_DIR"
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const candidates = [
-              "aqod", "aqod.txt", ".env", "evn", ".env.txt", "evn.txt",
-              path.join(process.env.REPO_ROOT || ".", "aqod"),
-              path.join(process.env.REPO_ROOT || ".", "aqod.txt"),
-              path.join(process.env.REPO_ROOT || ".", ".env"),
-              path.join(process.env.REPO_ROOT || ".", "evn"),
-              path.join(process.env.REPO_ROOT || ".", ".env.txt"),
-              path.join(process.env.REPO_ROOT || ".", "evn.txt"),
+          node << 'EOF'
+          const fs = require("fs");
+          const path = require("path");
+          fs.mkdirSync("dist-server", { recursive: true });
+          const candidates = [
+            "aqod", "aqod.txt", ".env", "evn", ".env.txt", "evn.txt",
+            path.join(process.env.REPO_ROOT || ".", "aqod"),
+            path.join(process.env.REPO_ROOT || ".", "aqod.txt"),
+            path.join(process.env.REPO_ROOT || ".", ".env"),
+            path.join(process.env.REPO_ROOT || ".", "evn"),
+            path.join(process.env.REPO_ROOT || ".", ".env.txt"),
+            path.join(process.env.REPO_ROOT || ".", "evn.txt"),
+          ];
+          let written = false;
+          for (const c of candidates) {
+            if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+              const raw = fs.readFileSync(c, "utf8").replace(/^\uFEFF/, "");
+              if (/^[ \t]*(?:export[ \t]+)?TURSO_DATABASE_URL[ \t]*=[ \t]*["']?\S+/m.test(raw)) {
+                fs.writeFileSync("dist-server/aqod", raw, "utf8");
+                fs.writeFileSync("dist-server/.env", raw, "utf8");
+                console.log("Copied config into dist-server/aqod from:", c);
+                written = true;
+                break;
+              }
+            }
+          }
+          if (!written && process.env.SECRET_TURSO_URL && process.env.SECRET_TURSO_TOKEN) {
+            const lines = [
+              "TURSO_DATABASE_URL=" + process.env.SECRET_TURSO_URL,
+              "TURSO_AUTH_TOKEN=" + process.env.SECRET_TURSO_TOKEN,
             ];
-            let written = false;
-            for (const c of candidates) {
-              if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-                const raw = fs.readFileSync(c, "utf8").replace(/^\uFEFF/, "");
-                if (/^[ \t]*(?:export[ \t]+)?TURSO_DATABASE_URL[ \t]*=[ \t]*["'\x27]?\S+/m.test(raw)) {
-                  fs.writeFileSync("dist-server/aqod", raw, "utf8");
-                  fs.writeFileSync("dist-server/.env", raw, "utf8");
-                  console.log("Copied config into dist-server/aqod from:", c);
-                  written = true;
-                  break;
-                }
-              }
+            if (process.env.SECRET_ADMIN_PASS) {
+              lines.push("ADMIN_PASSWORD=" + process.env.SECRET_ADMIN_PASS);
             }
-            if (!written && process.env.SECRET_TURSO_URL && process.env.SECRET_TURSO_TOKEN) {
-              const lines = [
-                "TURSO_DATABASE_URL=" + process.env.SECRET_TURSO_URL,
-                "TURSO_AUTH_TOKEN=" + process.env.SECRET_TURSO_TOKEN,
-              ];
-              if (process.env.SECRET_ADMIN_PASS) {
-                lines.push("ADMIN_PASSWORD=" + process.env.SECRET_ADMIN_PASS);
-              }
-              const body = lines.join("\n") + "\n";
-              fs.writeFileSync("dist-server/aqod", body, "utf8");
-              fs.writeFileSync("dist-server/.env", body, "utf8");
-              console.log("Generated dist-server/aqod from GitHub Secrets.");
-            }
-          '
+            const body = lines.join("\n") + "\n";
+            fs.writeFileSync("dist-server/aqod", body, "utf8");
+            fs.writeFileSync("dist-server/.env", body, "utf8");
+            console.log("Generated dist-server/aqod from GitHub Secrets.");
+          }
+          EOF
 
       - name: Package Windows 64-bit EXE (Setup & Portable)
         run: |
